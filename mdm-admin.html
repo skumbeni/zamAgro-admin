@@ -156,6 +156,7 @@ body{padding-bottom:40px;}
 .depot-card.status-expired_grace{border-left:3px solid var(--amber);}
 .depot-card.status-suspended{border-left:3px solid var(--amber);}
 .depot-card.status-pending_approval{border-left:3px solid var(--blue);}
+.depot-card.status-deleted{border-left:3px solid var(--muted);opacity:.78;}
 
 .dc-top{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:10px;}
 .dc-name{font-size:16px;font-weight:700;color:var(--white);line-height:1.2;}
@@ -173,6 +174,7 @@ body{padding-bottom:40px;}
 .badge-suspended{background:var(--amber-dim);color:var(--amber);}
 .badge-pending_approval{background:var(--blue-dim);color:var(--blue);}
 .badge-unknown{background:var(--surface2);color:var(--muted);}
+.badge-deleted{background:var(--surface2);color:var(--muted);border:1px solid var(--border);}
 
 .dc-meta{
   display:grid;grid-template-columns:1fr 1fr;gap:6px;
@@ -549,7 +551,8 @@ const FB_CONFIG = {
 // once you are signed in. The authoritative rules are in database.rules.json.
 // Nodes used here: licenses (list + status changes), licenseContacts (name and
 // phone, operator-only), subscriptionRequests, depots/<k>/auth (usernames, for
-// cleanup on delete) and usernames.
+// cleanup on delete), usernames, and (v0.3.220) deletedAccounts (the note an owner's
+// in-app account deletion leaves; read here, never written).
 // ────────────────────────────────────────────────────────────────────────────
 
 // Phase 5 — real operator identity. Set this to the exact email you used
@@ -610,6 +613,7 @@ function esc(str) {
 // STATE
 // ══════════════════════════════════════════════════════
 let ALL_DEPOTS = []; // [{key, ...licenseData, effectiveStatus, daysLeft}]
+let DELETED_KEYS = new Set(); // v0.3.220: companies whose owner deleted the account in the app (and whose data is really gone)
 let _confirmFn = null;
 
 // ══════════════════════════════════════════════════════
@@ -797,6 +801,17 @@ async function loadDepots() {
     let contacts = {};
     try { contacts = (await fbGet('licenseContacts')) || {}; }
     catch (e) { console.warn('licenseContacts unavailable - contact details will be blank:', e); }
+    // v0.3.220: an owner who deletes the account in the app leaves deletedAccounts/<id> (the rules do not let the app touch licenses/<id>).
+    // The note is trusted only when the company is really gone: depots/<id>/authorizedUids no longer exists. A failed delete leaves it in place.
+    let deletedNotes = {};
+    try { deletedNotes = (await fbGet('deletedAccounts')) || {}; }
+    catch (e) { console.warn('deletedAccounts unavailable - accounts deleted in the app will not be marked:', e); }
+    const goneKeys = new Set();
+    await Promise.all(Object.keys(deletedNotes).filter(k => data && data[k]).map(async k => {
+      try { if ((await fbGet('depots/' + k + '/authorizedUids')) === null) goneKeys.add(k); }
+      catch (e) { /* cannot check: leave the card as it is */ }
+    }));
+    DELETED_KEYS = goneKeys;
     if (!data) {
       ALL_DEPOTS = [];
     } else {
@@ -804,7 +819,8 @@ async function loadDepots() {
         const raw          = val.status || 'trial';
         const trialStart   = val.trialStart || val.createdAt || Date.now();
         const activeUntil  = val.activeUntil || 0;
-        const eff          = computeStatus(raw, trialStart, activeUntil);
+        const gone         = DELETED_KEYS.has(key);
+        const eff          = gone ? 'deleted' : computeStatus(raw, trialStart, activeUntil);
         const trialDays = Math.max(0, Math.ceil(((trialStart + TRIAL_MS) - Date.now()) / (24*60*60*1000)));
         const activeDays = activeUntil ? Math.max(0, Math.ceil((activeUntil - Date.now()) / (24*60*60*1000))) : 0;
         return {
@@ -814,12 +830,14 @@ async function loadDepots() {
           contactPhone: (contacts[key] && contacts[key].contactPhone) || val.contactPhone || '',
           contactEmail: (contacts[key] && contacts[key].contactEmail) || val.contactEmail || '',
           effectiveStatus: eff,
+          deletedByOwner:  gone,
+          deletedAt:       gone ? ((deletedNotes[key] || {}).deletedAt || 0) : 0,
           trialDaysLeft:   trialDays,
           activeDaysLeft:  activeDays
         };
       });
       // Sort: pending first, then expired/trial_expired, trial, active, suspended
-      const order = {pending_approval:0, trial_expired:1, expired:2, expired_grace:3, trial_grace:4, trial:5, active:6, suspended:7};
+      const order = {pending_approval:0, trial_expired:1, expired:2, expired_grace:3, trial_grace:4, trial:5, active:6, suspended:7, deleted:9};
       ALL_DEPOTS.sort((a,b) => (order[a.effectiveStatus]||5) - (order[b.effectiveStatus]||5));
     }
     renderDepots();
@@ -1112,7 +1130,7 @@ function updateFinancialSummary() {
 }
 
 function updateStats() {
-  const total   = ALL_DEPOTS.length;
+  const total   = ALL_DEPOTS.filter(d => d.effectiveStatus !== 'deleted').length;   // v0.3.220: accounts deleted by their owner are not counted
   const active  = ALL_DEPOTS.filter(d => d.effectiveStatus === 'active').length;
   const trial   = ALL_DEPOTS.filter(d => d.effectiveStatus === 'trial').length;
   const expired = ALL_DEPOTS.filter(d => ['trial_expired','expired','trial_grace','expired_grace'].includes(d.effectiveStatus)).length;
@@ -1167,6 +1185,7 @@ function buildCard(d) {
     trial_grace: '⚠️ TRIAL GRACE', trial_expired: '⌛ TRIAL ENDED',
     expired_grace: '⚠️ GRACE PERIOD', expired: '🔒 EXPIRED',
     suspended: '⛔ SUSPENDED', pending_approval: '🔵 PENDING APPROVAL',
+    deleted: '🗑 DELETED BY OWNER',
     unknown: '❓ UNKNOWN'
   };
   const badge = `<span class="badge badge-${eff}">${badgeLabels[eff]||eff.toUpperCase()}</span>`;
@@ -1202,6 +1221,9 @@ function buildCard(d) {
   } else if (eff === 'suspended') {
     metaItems.push({label:'Status',          val: `<span style="color:var(--amber)">Suspended</span>`});
     metaItems.push({label:'Activated On',    val: fmtDate(d.activatedOn)});
+  } else if (eff === 'deleted') {
+    metaItems.push({label:'Deleted On',      val: d.deletedAt ? fmtDateTime(d.deletedAt) : '—'});
+    if (d.tier) metaItems.push({label:'Last Plan', val: esc(String(d.tier))});
   }
   if (d.extraSitesOn) metaItems.push({label:'Extra Sites', val: '<span style="color:var(--green)">Allowed</span>'});
   if (SITE_PARENT[d.key]) metaItems.push({label:'Extra site of', val: esc(SITE_PARENT[d.key].name)});
@@ -1239,6 +1261,8 @@ function buildCard(d) {
   }
   actions += `<button class="act-btn act-renew" data-key="${esc(k)}" onclick="toggleExtraSites(this.dataset.key)">🏬 Extra sites: ${d.extraSitesOn ? 'ON' : 'OFF'}</button>`;
   actions += `<button class="act-btn act-delete" data-key="${esc(k)}" onclick="deleteDepot(this.dataset.key)">🗑</button>`;
+  // v0.3.220: the owner already deleted this one: the only thing left to do is clear the record
+  if (eff === 'deleted') actions = `<button class="act-btn act-delete" data-key="${esc(k)}" onclick="purgeDeleted(this.dataset.key)">🧹 Remove record</button>`;
 
   // Build applicant info block for pending cards
   let applicantBlock = '';
@@ -1296,6 +1320,7 @@ function buildCard(d) {
       ${badge}
     </div>
     ${applicantBlock}
+    ${eff === 'deleted' ? '<div style="font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:10px">The owner deleted this account in the app. Its data and logins are gone. Only this licence record is left, for your records.</div>' : ''}
     <div class="dc-meta">${metaHTML}</div>
     <div class="dc-actions">${actions}</div>
   </div>`;
@@ -1466,12 +1491,41 @@ function deleteDepot(key) {
         fbDelete('licenses/' + key),              // license record
         fbDelete('licenseContacts/' + key),       // contact name/phone (operator-only node)
         fbDelete('subscriptionRequests/' + key),  // any pending applications
+        fbDelete('deletedAccounts/' + key),       // v0.3.220: the note an in-app deletion leaves (no-op if none)
         ...usernames.map(u => fbDelete('usernames/' + u))
       ]);
       const failed = results.filter(r => r.status === 'rejected');
       if (failed.length) throw new Error(failed.length + ' of ' + results.length + ' delete steps failed — check Firebase rules.');
 
       toast('🗑 Account and all data permanently deleted');
+      await loadAll();
+    }
+  );
+}
+
+// v0.3.220: clear what is left of an account its owner deleted in the app (the app cannot touch licenses/<id>; only the operator can).
+function purgeDeleted(key) {
+  const d = ALL_DEPOTS.find(x => x.key === key);
+  const name = esc(d?.depotName || key);
+  showConfirm(
+    '🧹 Remove Deleted Account Record',
+    `<strong style="color:var(--white)">${name}</strong> was deleted by its owner in the app. Its app data and logins are already gone.<br><br>
+     This removes what is left in this list: the licence record, the contact details, any subscription requests and the deletion note.<br><br>
+     <span style="color:var(--amber)">Keep it if you still need the licence or payment history for accounting.</span>`,
+    'act-delete',
+    async () => {
+      // Re-check right now: never clear the record of a company that still has data.
+      if ((await fbGet('depots/' + key + '/authorizedUids')) !== null) {
+        throw new Error('This company still has data - nothing was removed. Refresh the list.');
+      }
+      const results = await Promise.allSettled([
+        fbDelete('licenses/' + key),
+        fbDelete('licenseContacts/' + key),
+        fbDelete('subscriptionRequests/' + key)
+      ]);
+      if (results.some(r => r.status === 'rejected')) throw new Error('Some records could not be removed - check Firebase rules.');
+      await fbDelete('deletedAccounts/' + key);   // last, so a failed step above leaves the card in place to try again
+      toast('🧹 Record removed');
       await loadAll();
     }
   );
@@ -1812,6 +1866,7 @@ async function loadAll() {
   await loadTierPrices();
   // Run both independently — a failure in one should not block the other
   await Promise.allSettled([loadDepots(), loadSubRequests()]);
+  ALL_SUB_REQS = ALL_SUB_REQS.filter(r => !DELETED_KEYS.has(r.installId));   // v0.3.220: nothing to approve for an account its owner deleted
   await loadSiteLinks();   // extra sites: who belongs to whom, and the automatic check of each site request
   updateStats();
   renderSubRequests();
