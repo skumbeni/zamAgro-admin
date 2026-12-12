@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<title>Insight — Leads</title>
+<style>
+:root{--bg:#0b1a0e;--sf:#122016;--sf2:#1a2e1e;--bd:#2a4030;--gr:#2fbe6a;--am:#f5a623;--rd:#e05252;--mu:#6b8f74;--tx:#e8f0ea}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--tx);font:14px/1.5 system-ui,sans-serif;padding:18px}
+.hidden{display:none!important}
+input,select,button{font:inherit;color:var(--tx);background:var(--sf2);border:1px solid var(--bd);border-radius:8px;padding:8px 10px}
+button{cursor:pointer}button.p{background:var(--gr);color:#06120e;border:0;font-weight:600}
+#login{max-width:320px;margin:60px auto;display:grid;gap:10px}#err{color:var(--rd);font-size:12px;word-break:break-all}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin-bottom:14px}
+.stat{background:var(--sf);border:1px solid var(--bd);border-radius:10px;padding:10px 12px}.stat b{display:block;font-size:20px}.stat span{font-size:11px;color:var(--mu)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}.bar input{flex:1;min-width:150px}
+.lead{background:var(--sf);border:1px solid var(--bd);border-radius:10px;padding:12px;margin-bottom:10px}
+.top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.top time{margin-left:auto;font-size:11px;color:var(--mu)}
+.pill{font-size:11px;padding:1px 8px;border-radius:20px;border:1px solid var(--bd);color:var(--mu)}.pill.new{color:var(--am);border-color:var(--am)}.pill.won{color:var(--gr);border-color:var(--gr)}
+.meta{color:var(--mu);font-size:12px;margin:4px 0;word-break:break-word}.msg{margin:6px 0;font-size:13px}.note{font-size:12px;color:var(--am);margin:4px 0}
+.act{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.act a{text-decoration:none;color:#06120e;background:var(--gr);border-radius:8px;padding:8px 10px;font-weight:600;font-size:13px}
+.empty{text-align:center;color:var(--mu);padding:30px}
+</style>
+</head>
+<body>
+<div id="login">
+  <h2>Insight — Leads</h2>
+  <input id="email" type="email" placeholder="Admin email" autocomplete="username">
+  <input id="pass" type="password" placeholder="Password" autocomplete="current-password">
+  <button class="p" id="loginBtn">Sign in</button><div id="err"></div>
+</div>
+
+<div id="app" class="hidden">
+  <div class="stats">
+    <div class="stat"><b id="sTotal">0</b><span>Total leads</span></div>
+    <div class="stat"><b id="sNew">0</b><span>Not yet contacted</span></div>
+    <div class="stat"><b id="sWeek">0</b><span>Last 7 days</span></div>
+    <div class="stat"><b id="sWon">0</b><span>Won</span></div>
+  </div>
+  <div class="bar">
+    <input id="q" placeholder="Search name, contact, message…">
+    <select id="fProd"><option value="">All products</option></select>
+    <select id="fStat"><option value="">All statuses</option><option>new</option><option>contacted</option><option>interested</option><option>won</option><option>lost</option></select>
+    <button id="csv">Export CSV</button><button id="out">Sign out</button>
+  </div>
+  <div id="list"></div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script>
+// Fill in from Firebase console > Project settings > Your apps (web)
+firebase.initializeApp({apiKey:"AIzaSyDNQLA-AHwC7VFLvsjRo7PdlTkxPmDZDEA",authDomain:"nexlite-insight.firebaseapp.com",databaseURL:"https://nexlite-insight-default-rtdb.firebaseio.com",projectId:"nexlite-insight",appId:"1:173364535508:web:fd59eec6de6da178715b41"});
+const auth=firebase.auth(),db=firebase.database(),$=id=>document.getElementById(id);
+const STATUSES=["new","contacted","interested","won","lost"];
+let leads=[],ref=null;
+
+// Lead data is public input, so everything shown is escaped.
+const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt=t=>t?new Date(t).toLocaleString("en-GB",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}):"";
+const show=on=>{$("login").classList.toggle("hidden",on);$("app").classList.toggle("hidden",!on)};
+const fail=e=>{$("err").textContent=e.message||String(e)};
+
+$("loginBtn").onclick=()=>{$("err").textContent="";auth.signInWithEmailAndPassword($("email").value.trim(),$("pass").value).catch(e=>fail({message:"Sign-in failed ("+e.code+")"}))};
+$("pass").onkeydown=e=>{if(e.key==="Enter")$("loginBtn").click()};
+$("out").onclick=()=>auth.signOut();
+
+auth.onAuthStateChanged(async u=>{
+  if(ref){ref.off();ref=null}
+  if(!u){show(false);return}
+  let ok=false;try{ok=(await db.ref("admins/"+u.uid).get()).val()===true}catch(e){}
+  if(!ok){fail({message:"Not an admin yet. Add this UID under admins in the database: "+u.uid});await auth.signOut();return}
+  show(true);
+  ref=db.ref("insight/leads").orderByChild("createdAt").limitToLast(1000);
+  ref.on("value",s=>{leads=[];s.forEach(c=>{leads.push(Object.assign({id:c.key},c.val()))});leads.reverse();render()},fail);
+});
+
+function filtered(){
+  const q=$("q").value.toLowerCase(),p=$("fProd").value,s=$("fStat").value;
+  return leads.filter(l=>(!p||l.product===p)&&(!s||l.status===s)&&(!q||[l.name,l.contact,l.message,l.product].join(" ").toLowerCase().includes(q)));
+}
+function followUp(l){
+  const who=l.name?" "+l.name:"",txt=`Hi${who}, this is Nexlite Digital Solutions following up on your interest in ${l.product}. How can we help?`;
+  if(l.type==="email")return{href:"mailto:"+encodeURIComponent(l.contact)+"?subject="+encodeURIComponent("Nexlite — "+l.product)+"&body="+encodeURIComponent(txt),label:"Email"};
+  return{href:"https://wa.me/"+String(l.contact).replace(/\D/g,"")+"?text="+encodeURIComponent(txt),label:"WhatsApp"};
+}
+function render(){
+  const prods=[...new Set(leads.map(l=>l.product).filter(Boolean))].sort(),sel=$("fProd").value;
+  $("fProd").innerHTML='<option value="">All products</option>'+prods.map(p=>`<option ${p===sel?"selected":""}>${esc(p)}</option>`).join("");
+  const week=Date.now()-6048e5;
+  $("sTotal").textContent=leads.length;
+  $("sNew").textContent=leads.filter(l=>l.status==="new").length;
+  $("sWeek").textContent=leads.filter(l=>l.createdAt>week).length;
+  $("sWon").textContent=leads.filter(l=>l.status==="won").length;
+  const rows=filtered();
+  $("list").innerHTML=rows.length?rows.map(l=>{
+    const f=followUp(l),id=esc(l.id);
+    return `<div class="lead" data-id="${id}">
+      <div class="top"><b>${esc(l.name)||"(no name)"}</b><span class="pill ${esc(l.status)}">${esc(l.status)}</span><time>${fmt(l.createdAt)}</time></div>
+      <div class="meta">${esc(l.contact)} · ${esc(l.product)} · ${esc(l.page)}${l.utm?" · via "+esc(l.utm):""}</div>
+      ${l.message?`<div class="msg">${esc(l.message)}</div>`:""}${l.note?`<div class="note">Note: ${esc(l.note)}</div>`:""}
+      <div class="act"><a href="${esc(f.href)}" target="_blank" rel="noopener" data-a="follow">${f.label}</a>
+        <select data-a="status">${STATUSES.map(s=>`<option ${s===l.status?"selected":""}>${s}</option>`).join("")}</select>
+        <button data-a="note">Note</button><button data-a="del">Delete</button></div></div>`}).join(""):'<div class="empty">No leads match.</div>';
+}
+["q","fProd","fStat"].forEach(i=>$(i).addEventListener("input",render));
+
+const upd=(id,v)=>db.ref("insight/leads/"+id).update(Object.assign(v,{updatedAt:firebase.database.ServerValue.TIMESTAMP})).catch(fail);
+$("list").addEventListener("click",e=>{
+  const a=e.target.dataset.a,card=e.target.closest(".lead");if(!a||!card)return;
+  const id=card.dataset.id,l=leads.find(x=>x.id===id);
+  if(a==="follow"&&l.status==="new")upd(id,{status:"contacted"});
+  if(a==="note"){const n=prompt("Note for this lead:",l.note||"");if(n!==null)upd(id,{note:n.slice(0,1000)})}
+  if(a==="del"&&confirm("Delete this lead permanently?"))db.ref("insight/leads/"+id).remove().catch(fail);
+});
+$("list").addEventListener("change",e=>{if(e.target.dataset.a==="status")upd(e.target.closest(".lead").dataset.id,{status:e.target.value})});
+
+$("csv").onclick=()=>{
+  const cell=v=>{v=String(v==null?"":v);if(/^[=+\-@\t\r]/.test(v)&&!/^\+\d+$/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'};
+  const head=["Date","Name","Contact","Type","Product","Page","Source","Message","Status","Note"];
+  const rows=filtered().map(l=>[l.createdAt?new Date(l.createdAt).toISOString():"",l.name,l.contact,l.type,l.product,l.page,l.utm,l.message,l.status,l.note].map(cell).join(","));
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([[head.join(",")].concat(rows).join("\n")],{type:"text/csv"}));
+  a.download="insight-leads-"+new Date().toISOString().slice(0,10)+".csv";a.click();
+};
+</script>
+</body>
+</html>
