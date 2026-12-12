@@ -71,8 +71,10 @@ $("out").onclick=()=>auth.signOut();
 auth.onAuthStateChanged(async u=>{
   if(ref){ref.off();ref=null}
   if(!u){show(false);return}
-  let ok=false;try{ok=(await db.ref("admins/"+u.uid).get()).val()===true}catch(e){}
-  if(!ok){fail({message:"Not an admin yet. Add this UID under admins in the database: "+u.uid});await auth.signOut();return}
+  let v=null;
+  try{v=(await db.ref("admins/"+u.uid).get()).val()}
+  catch(e){fail({message:"Signed in, but the database refused the read ("+(e.code||e.message)+"). Publish the database rules, then sign in again."});await auth.signOut();return}
+  if(v!==true){fail({message:"Signed in as UID "+u.uid+", but admins/"+u.uid+" is "+(v===null?"missing":"not true")+" in the database."});await auth.signOut();return}
   show(true);
   ref=db.ref("insight/leads").orderByChild("createdAt").limitToLast(1000);
   ref.on("value",s=>{leads=[];s.forEach(c=>{leads.push(Object.assign({id:c.key},c.val()))});leads.reverse();render()},fail);
