@@ -1087,6 +1087,12 @@ function daysLeft(ts) {
 function licStatus(biz) {
   if (biz.suspended) return 'suspended';
   if (biz.tier === 'lifetime') return 'active';
+  // The app writes tier:'trial' WITH an expiry (trialEnd) when a shop signs up, so a trial must be
+  // recognised by its tier, not by a missing expiry. A trial whose date has passed is 'expired'.
+  if (biz.tier === 'trial') {
+    if (!biz.expiry) return 'trial';
+    return daysLeft(biz.expiry) > 0 ? 'trial' : 'expired';
+  }
   if (!biz.expiry) return 'trial';
   return daysLeft(biz.expiry) > 0 ? 'active' : 'expired';
 }
@@ -1121,7 +1127,7 @@ function renderOverview() {
 
     if (b.activatedAt) recent.push(b);
     const dl = b.expiry ? daysLeft(b.expiry) : null;
-    if (dl !== null && dl >= 0 && dl <= 14 && b.tier !== 'lifetime' && licStatus(b) === 'active') expiring.push(b);
+    if (dl !== null && dl >= 0 && dl <= 14 && b.tier !== 'lifetime' && (licStatus(b) === 'active' || licStatus(b) === 'trial')) expiring.push(b);
   });
 
   document.getElementById('s-total').textContent = total;
