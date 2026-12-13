@@ -1087,9 +1087,6 @@ function daysLeft(ts) {
 function licStatus(biz) {
   if (biz.suspended) return 'suspended';
   if (biz.tier === 'lifetime') return 'active';
-  // A free trial is saved by the app as tier 'trial' WITH an expiry 30 days out, so it must be checked before the
-  // expiry test below. Otherwise a running trial is counted as Active and a finished one as Expired, never as Trial.
-  if (biz.tier === 'trial') return (!biz.expiry || daysLeft(biz.expiry) > 0) ? 'trial' : 'expired';
   if (!biz.expiry) return 'trial';
   return daysLeft(biz.expiry) > 0 ? 'active' : 'expired';
 }
@@ -1124,7 +1121,7 @@ function renderOverview() {
 
     if (b.activatedAt) recent.push(b);
     const dl = b.expiry ? daysLeft(b.expiry) : null;
-    if (dl !== null && dl >= 0 && dl <= 14 && b.tier !== 'lifetime' && (licStatus(b) === 'active' || licStatus(b) === 'trial')) expiring.push(b);   // trials ending soon stay in this list
+    if (dl !== null && dl >= 0 && dl <= 14 && b.tier !== 'lifetime' && licStatus(b) === 'active') expiring.push(b);
   });
 
   document.getElementById('s-total').textContent = total;
