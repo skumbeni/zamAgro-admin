@@ -429,6 +429,7 @@
                   <option value="active">Active (paid)</option><option value="expired-paid">Expired (paid)</option><option value="suspended">Suspended</option>
                 </select>
                 <button class="action-btn" onclick="copyEmails()">Copy emails</button>
+                <button class="action-btn" onclick="migrateLicences()">Migrate licences</button>
                 <button class="action-btn" onclick="exportBizCsv()">Export CSV</button>
                 <button class="action-btn" id="archived-toggle-btn" onclick="toggleArchivedView()">View Archived</button>
                 <button class="action-btn" onclick="retryLoad()">↻ Refresh</button>
@@ -968,19 +969,29 @@ async function loadBusinesses() {
 
   if (!raw || typeof raw !== 'object') { allBusinesses = []; return; }
 
+  // The app prefers licenses/{uid}/pub over settings/licenseData, so the admin must too.
+  let pubs = {};
+  window._pubReadFailed = false;
+  try { pubs = (await fbGet('licenses')) || {}; }
+  catch (e) { console.warn('licenses read failed - using settings only:', e); window._pubReadFailed = true; }
+
   allBusinesses = Object.entries(raw).map(([uid, biz]) => {
     const s = (biz && biz.settings) || {};
     const lic = s.licenseData || {};
+    const pub = (pubs[uid] && pubs[uid].pub) || null;
+    const hasPub = !!(pub && typeof pub === 'object' && pub.tier);
     return {
       uid,
       companyName: s.companyName || '(unnamed)',
       adminUsername: s.adminUsername || '—',
       phone: s.companyPhone || '',
-      tier: lic.tier || 'trial',
-      expiry: lic.expiry || null,
-      activatedAt: lic.activatedAt || null,
+      hasPub,
+      legacyLic: lic,
+      tier: hasPub ? pub.tier : (lic.tier || 'trial'),
+      expiry: hasPub ? (pub.expiry || null) : (lic.expiry || null),
+      activatedAt: hasPub ? (pub.activatedAt || null) : (lic.activatedAt || null),
       note: lic.note || '',
-      suspended: s.suspended || false,
+      suspended: hasPub ? pub.suspended === true : (s.suspended || false),
       archived: s.archived || false,
       paymentLog: lic.paymentLog || [],
       email: (typeof s.notifyEmail === 'string' && /^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(s.notifyEmail.trim())) ? s.notifyEmail.trim() : '',
@@ -1154,7 +1165,7 @@ function renderOverview() {
   document.getElementById('s-expired').textContent = expired;
   document.getElementById('s-trial').textContent = trial;
   document.getElementById('s-trial-sub').textContent = (trialExpired || trialSusp) ? (trialExpired + ' trial expired · ' + trialSusp + ' trial suspended') : '';
-  document.getElementById('s-total-sub').textContent = total + ' loaded · ' + allBusinesses.filter(b => b.email).length + ' with email · build 14 Dec 2026 b2';
+  document.getElementById('s-total-sub').textContent = total + ' loaded · ' + allBusinesses.filter(b => b.email).length + ' with email · ' + allBusinesses.filter(b => b.hasPub).length + ' on published licence · ' + allBusinesses.filter(b => !b.hasPub && b.legacyLic && b.legacyLic.tier).length + ' to migrate' + (window._pubReadFailed ? ' (licenses unreadable)' : '') + ' · build 14 Dec 2026 b5';
   document.getElementById('s-suspended').textContent = suspended;
   document.getElementById('s-mrr').textContent = K(mrr);
 
@@ -1324,6 +1335,7 @@ async function confirmSuspend() {
   const biz = allBusinesses.find(b => b.uid === _suspendTarget);
   const suspend = _suspendAction === 'suspend';
   try {
+    if (biz && biz.hasPub) await fbPatch(`licenses/${_suspendTarget}/pub`, { suspended: suspend });
     await fbPatch(`businesses/${_suspendTarget}/settings`, { suspended: suspend });
     biz.suspended = suspend;
     closeModal('modal-suspend');
@@ -1425,6 +1437,13 @@ async function saveSubscription() {
   };
 
   try {
+    // The app uses licenses/{uid}/pub first, so always write it. If it does not exist yet it is created
+    // from the old licence (so extra-shop dates are kept), then the new plan is applied on top.
+    if (biz) {
+      const pubBody = { tier, expiry, activatedAt: licData.activatedAt, status: null, trialStart: null, trialEnd: null, updatedAt: Date.now() };
+      await fbPatch(`licenses/${uid}/pub`, biz.hasPub ? pubBody : Object.assign(buildPub(biz), pubBody));
+      biz.hasPub = true;
+    }
     await fbPatch(`businesses/${uid}/settings`, { licenseData: licData });
     // Update local cache
     biz.tier = tier; biz.expiry = expiry; biz.activatedAt = licData.activatedAt; biz.note = note;
@@ -1843,6 +1862,63 @@ function cardifyTables(){
     });
   };
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',start); else start();
+})();
+
+/* ── LICENCE MIGRATION: settings/licenseData -> licenses/{uid}/pub ─────────── */
+function buildPub(biz) {
+  const o = {}, lic = biz.legacyLic || {};
+  Object.keys(lic).forEach(k => { if (k !== 'paymentLog' && k !== 'txnId' && k !== 'note') o[k] = lic[k]; });
+  if (o.tier === 'trial') {
+    const cap = Date.now() + 30 * 864e5;
+    if (o.expiry) o.expiry = Math.min(o.expiry, cap);
+    if (o.trialEnd) o.trialEnd = Math.min(o.trialEnd, cap);
+    delete o.shops;
+  }
+  o.suspended = biz.suspended === true;
+  o.updatedAt = Date.now();
+  return o;
+}
+async function migrateLicences() {
+  const withPlan = allBusinesses.filter(b => !b.hasPub && b.legacyLic && b.legacyLic.tier);
+  const trusted = b => b.legacyLic.tier === 'trial' ? !b.legacyLic.shops : !!(b.legacyLic.txnId || (b.legacyLic.paymentLog || []).length);
+  const todo = withPlan.filter(trusted);
+  const odd = withPlan.filter(b => !trusted(b));
+  const oddMsg = odd.length ? ' ' + odd.length + ' paid plan(s) have no payment record and were NOT copied (' + odd.map(b => b.companyName).join(', ') + ') - use Manage Sub on them.' : '';
+  const skipped = allBusinesses.filter(b => !b.hasPub && !(b.legacyLic && b.legacyLic.tier)).length;
+  if (!todo.length) { toast('Nothing to migrate.' + (skipped ? ' ' + skipped + ' business(es) have no saved plan and are left alone.' : '') + oddMsg, 'ok'); return; }
+  if (!confirm('Create a published licence for ' + todo.length + ' business(es)?\n\nTheir plan, expiry, extra shops and suspended state are copied unchanged. ' + skipped + ' business(es) with no saved plan are skipped.' + oddMsg)) return;
+  let done = 0, failed = 0, lastErr = '';
+  for (const b of todo) {
+    try {
+      const cur = await fbGet('licenses/' + b.uid + '/pub');
+      if (!(cur && cur.tier)) await fbSet('licenses/' + b.uid + '/pub', buildPub(b));
+      b.hasPub = true; done++;
+    } catch (e) { failed++; lastErr = e.message || String(e); if (/403|permission/i.test(lastErr)) break; }
+  }
+  renderOverview(); renderBusinessTable(allBusinesses); renderSubTable(allBusinesses);
+  toast(done + ' migrated' + (failed ? ', ' + failed + ' failed (' + lastErr + ')' : '') + '.', failed ? 'err' : 'ok');
+  if (oddMsg) setTimeout(() => toast(oddMsg.trim(), 'err'), 1500);
+}
+
+/* New sign-ups keep their trial in the old settings location. Every time the businesses are loaded, plain
+   trials (never paid plans) get their own published licence automatically, so owners cannot edit them. */
+async function autoMigrateTrials() {
+  const todo = allBusinesses.filter(b => !b.hasPub && b.legacyLic && b.legacyLic.tier === 'trial' && !b.legacyLic.shops);
+  let n = 0;
+  for (const b of todo) {
+    try {
+      const cur = await fbGet('licenses/' + b.uid + '/pub');
+      if (cur && cur.tier) { b.hasPub = true; continue; }
+      const pub = buildPub(b);
+      await fbSet('licenses/' + b.uid + '/pub', pub);
+      b.hasPub = true; b.expiry = pub.expiry || null; n++;
+    } catch (e) { console.warn('auto-migrate failed for', b.uid, e); break; }
+  }
+  if (n) toast(n + ' new trial(s) secured.', 'ok');
+}
+(function () {
+  const orig = loadBusinesses;
+  loadBusinesses = async function () { await orig.apply(this, arguments); try { await autoMigrateTrials(); } catch (e) {} };
 })();
 </script>
 </body>
