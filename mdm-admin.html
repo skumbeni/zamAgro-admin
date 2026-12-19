@@ -23,7 +23,7 @@
   --fm:'JetBrains Mono',monospace;
 }
 html,body{min-height:100%;background:var(--bg);color:var(--text);font-family:var(--fh);}
-body{padding-bottom:40px;}
+body{padding-bottom:calc(140px + env(safe-area-inset-bottom,0px));}   /* room to scroll the last card's buttons clear of Chrome's bottom toolbar and the Android nav bar */
 
 /* ── LOGIN ── */
 #login-screen{
