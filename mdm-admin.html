@@ -1281,21 +1281,21 @@ function followUpMessage(d) {
   const plural = n => n + ' day' + (n === 1 ? '' : 's');
   let body;
   if (e === 'pending_approval')
-    body = 'we have received your My Depot Master application for ' + dep + ' and are reviewing it. We will confirm shortly.';
+    body = 'we have received your Shop Inventory & Sales Manager application for ' + dep + ' and are reviewing it. We will confirm shortly.';
   else if (e === 'trial')
-    body = 'this is Nexlite Digital Solutions, the team behind My Depot Master. Your free trial for ' + dep + ' has ' + plural(d.trialDaysLeft) + ' left. How is it going so far? Tell us if you need help setting up your stock, staff or till.';
+    body = 'this is Nexlite Digital Solutions, the team behind Shop Inventory & Sales Manager. Your free trial for ' + dep + ' has ' + plural(d.trialDaysLeft) + ' left. How is it going so far? Tell us if you need help setting up your stock, staff or till.';
   else if (e === 'trial_grace' || e === 'trial_expired')
-    body = 'your My Depot Master trial for ' + dep + ' has ended. Would you like to continue with a plan? Reply here and we will help you choose and activate it.';
+    body = 'your Shop Inventory & Sales Manager trial for ' + dep + ' has ended. Would you like to continue with a plan? Reply here and we will help you choose and activate it.';
   else if (e === 'active' && d.tier !== 'lifetime' && d.activeUntil && d.activeDaysLeft <= FOLLOW_DAYS)
-    body = 'your My Depot Master subscription for ' + dep + ' runs until ' + fmtDate(d.activeUntil) + ' (' + plural(d.activeDaysLeft) + ' left). Would you like to renew? Reply here and we will help.';
+    body = 'your Shop Inventory & Sales Manager subscription for ' + dep + ' runs until ' + fmtDate(d.activeUntil) + ' (' + plural(d.activeDaysLeft) + ' left). Would you like to renew? Reply here and we will help.';
   else if (e === 'active')
-    body = 'thank you for using My Depot Master for ' + dep + '. How is it working for you? Tell us if there is anything we can help with or improve.';
+    body = 'thank you for using Shop Inventory & Sales Manager for ' + dep + '. How is it working for you? Tell us if there is anything we can help with or improve.';
   else if (e === 'expired_grace' || e === 'expired')
-    body = 'your My Depot Master subscription for ' + dep + ' ended on ' + fmtDate(d.activeUntil) + '. Would you like to renew? Reply here and we will help you get back online.';
+    body = 'your Shop Inventory & Sales Manager subscription for ' + dep + ' ended on ' + fmtDate(d.activeUntil) + '. Would you like to renew? Reply here and we will help you get back online.';
   else if (e === 'suspended')
-    body = 'your My Depot Master account for ' + dep + ' is currently suspended. Please reply so we can sort it out together.';
+    body = 'your Shop Inventory & Sales Manager account for ' + dep + ' is currently suspended. Please reply so we can sort it out together.';
   else
-    body = 'we noticed the ' + dep + ' account on My Depot Master was closed. We would value your feedback on what we could have done better.';
+    body = 'we noticed the ' + dep + ' account on Shop Inventory & Sales Manager was closed. We would value your feedback on what we could have done better.';
   return (first ? 'Hello ' + first + ',' : 'Hello,') + ' ' + body + '\n\nNexlite Digital Solutions';
 }
 
@@ -1306,7 +1306,7 @@ function agoText(ts) {
 
 function contactBlock(d) {
   const k = d.key, c = contactOf(d), wa = phoneDigits(c.phone), why = followReason(d);
-  const msg = followUpMessage(d), dep = d.depotName || 'My Depot Master';
+  const msg = followUpMessage(d), dep = d.depotName || 'Shop Inventory & Sales Manager';
   const row = (icon, val, sub) => `<div class="applicant-row"><span class="applicant-icon">${icon}</span><div><div class="applicant-val">${val}</div><div class="applicant-sub">${sub}</div></div></div>`;
   let rows = '';
   if (c.name)  rows += row('👤', esc(c.name), 'Owner');
@@ -1321,7 +1321,7 @@ function contactBlock(d) {
     ? `<a class="cb-btn" href="tel:${esc(wa ? '+' + wa : c.phone.replace(/[^\d+]/g, ''))}">📞 Call</a>`
     : `<span class="cb-btn off">📞 Call</span>`;
   const mailBtn = c.email
-    ? `<a class="cb-btn" href="${esc('mailto:' + c.email + '?subject=' + encodeURIComponent('My Depot Master — ' + dep) + '&body=' + encodeURIComponent(msg))}">✉️ Email</a>`
+    ? `<a class="cb-btn" href="${esc('mailto:' + c.email + '?subject=' + encodeURIComponent('Shop Inventory & Sales Manager — ' + dep) + '&body=' + encodeURIComponent(msg))}">✉️ Email</a>`
     : `<span class="cb-btn off">✉️ Email</span>`;
   const copyBtn = (c.name || c.phone || c.email)
     ? `<button class="cb-btn" data-key="${esc(k)}" onclick="copyContact(this.dataset.key)">📋 Copy</button>` : '';
