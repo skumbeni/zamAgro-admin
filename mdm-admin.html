@@ -204,6 +204,24 @@ body{padding-bottom:calc(140px + env(safe-area-inset-bottom,0px));}   /* room to
 .act-delete{background:var(--red-dim);color:var(--red);border:1px solid var(--red);}
 .act-delete:active{background:var(--red);color:#fff;}
 
+/* ── FOLLOW-UP: filter chips + contact block on every depot card ── */
+.chips{display:flex;gap:6px;overflow-x:auto;margin:-4px 0 14px;padding-bottom:2px;-webkit-overflow-scrolling:touch;}
+.chip{flex:none;background:var(--surface);border:1.5px solid var(--border);border-radius:20px;padding:6px 12px;color:var(--muted);font-family:var(--fh);font-size:12px;font-weight:600;cursor:pointer;touch-action:manipulation;white-space:nowrap;}
+.chip b{color:var(--text);font-weight:700;margin-left:2px;}
+.chip.on{border-color:var(--green);color:var(--green);background:var(--green-dim);}
+.chip.on b{color:var(--green);}
+.contact-block{background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:11px 13px;margin-bottom:11px;}
+.cb-title{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:9px;font-weight:800;letter-spacing:1.1px;text-transform:uppercase;color:var(--green);margin-bottom:8px;}
+.cb-why{background:var(--amber-dim);color:var(--amber);border:1px solid var(--amber);border-radius:5px;padding:2px 7px;letter-spacing:.4px;}
+.cb-none{font-size:12px;color:var(--muted);line-height:1.5;}
+.cb-last{font-size:10px;color:var(--muted);margin-top:8px;}
+.cb-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;}
+.cb-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:1 1 auto;min-width:74px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:9px;padding:8px 10px;font-family:var(--fh);font-size:12px;font-weight:700;text-decoration:none;cursor:pointer;touch-action:manipulation;white-space:nowrap;}
+.cb-btn:active{border-color:var(--green);color:var(--green);}
+.cb-wa{background:var(--green);color:#0a0f1e;border-color:var(--green);}
+.cb-wa:active{opacity:.85;color:#0a0f1e;}
+.cb-btn.off{opacity:.35;pointer-events:none;}
+
 /* ── SUB REQUESTS SECTION ── */
 .sub-req-section{margin-bottom:18px;}
 .sub-req-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;}
@@ -240,13 +258,13 @@ body{padding-bottom:calc(140px + env(safe-area-inset-bottom,0px));}   /* room to
 #toast.show{opacity:1;}
 
 /* Confirm modal */
-#confirm-modal{
+#confirm-modal,#contact-modal{
   position:fixed;inset:0;background:rgba(0,0,0,.7);
   z-index:9000;display:none;align-items:center;justify-content:center;
   /* the bottom padding keeps the box clear of Chrome's bottom toolbar / Android's nav bar, which can cover the page's lower edge */
   padding:20px 20px calc(96px + env(safe-area-inset-bottom,0px));
 }
-#confirm-modal.show{display:flex;}
+#confirm-modal.show,#contact-modal.show{display:flex;}
 .confirm-box{
   background:var(--surface);border:1px solid var(--border);
   border-radius:18px;padding:22px;width:100%;max-width:400px;
@@ -490,9 +508,11 @@ body{padding-bottom:calc(140px + env(safe-area-inset-bottom,0px));}   /* room to
 
   <!-- Toolbar -->
   <div class="toolbar">
-    <input class="search-box" type="text" id="search-input" placeholder="🔍  Search depot name or key…" oninput="renderDepots()"/>
+    <input class="search-box" type="text" id="search-input" placeholder="🔍  Search depot, owner, phone, email or key…" oninput="renderDepots()"/>
+    <button class="refresh-btn" onclick="exportContactsCsv()" title="Download the contacts shown below as a CSV file">⬇</button>
     <button class="refresh-btn" onclick="loadAll()" title="Refresh">↻</button>
   </div>
+  <div class="chips" id="chips"></div>
 
   <!-- Subscription Requests -->
   <div class="sub-req-section" id="sub-req-section" style="display:none">
@@ -517,6 +537,26 @@ body{padding-bottom:calc(140px + env(safe-area-inset-bottom,0px));}   /* room to
     <div class="confirm-actions">
       <button class="btn bo" style="flex:1" onclick="closeConfirm()">Cancel</button>
       <button class="btn" id="confirm-ok-btn" style="flex:1" onclick="confirmAction()">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<!-- Contact modal (edit an owner's name, phone and email) -->
+<div id="contact-modal">
+  <div class="confirm-box">
+    <div class="confirm-title" id="cm-title">Contact details</div>
+    <div class="confirm-msg">
+      <div class="fl">Owner name</div>
+      <input class="fi" id="cm-name" type="text" maxlength="100" autocomplete="off" placeholder="e.g. Mary Banda"/>
+      <div class="fl" style="margin-top:12px">Phone / WhatsApp</div>
+      <input class="fi" id="cm-phone" type="tel" inputmode="tel" maxlength="30" autocomplete="off" placeholder="e.g. 0977 123 456"/>
+      <div class="fl" style="margin-top:12px">Email</div>
+      <input class="fi" id="cm-email" type="email" maxlength="254" autocomplete="off" placeholder="owner@example.com"/>
+      <div id="cm-err" style="display:none;margin-top:12px;color:var(--red);font-size:12px;line-height:1.5"></div>
+    </div>
+    <div class="confirm-actions">
+      <button class="btn bo" style="flex:1" onclick="closeContactModal()">Cancel</button>
+      <button class="btn bg" id="cm-save" style="flex:1" onclick="saveContact()">Save</button>
     </div>
   </div>
 </div>
@@ -551,8 +591,8 @@ const FB_CONFIG = {
 // Everything this panel reads or writes now needs the operator's Firebase Auth
 // token (uid 0LtuB8qMQdgXxnKWVQysgZyBoEC2); fbGet/fbPatch/fbDelete attach it
 // once you are signed in. The authoritative rules are in database.rules.json.
-// Nodes used here: licenses (list + status changes), licenseContacts (name and
-// phone, operator-only), subscriptionRequests, depots/<k>/auth (usernames, for
+// Nodes used here: licenses (list + status changes), licenseContacts (owner name,
+// phone, email and the operator's own lastContactedAt stamp; operator-only), subscriptionRequests, depots/<k>/auth (usernames, for
 // cleanup on delete), usernames, and (v0.3.220) deletedAccounts (the note an owner's
 // in-app account deletion leaves; read here, never written).
 // ────────────────────────────────────────────────────────────────────────────
@@ -831,6 +871,7 @@ async function loadDepots() {
           contactName:  (contacts[key] && contacts[key].contactName)  || val.contactName  || '',
           contactPhone: (contacts[key] && contacts[key].contactPhone) || val.contactPhone || '',
           contactEmail: (contacts[key] && contacts[key].contactEmail) || val.contactEmail || '',
+          lastContactedAt: (contacts[key] && Number(contacts[key].lastContactedAt)) || 0,
           effectiveStatus: eff,
           deletedByOwner:  gone,
           deletedAt:       gone ? ((deletedNotes[key] || {}).deletedAt || 0) : 0,
@@ -1153,26 +1194,268 @@ function updateStats() {
 }
 
 // ══════════════════════════════════════════════════════
+// CONTACTS + FOLLOW-UP
+// ══════════════════════════════════════════════════════
+// Owner name / phone / email come from licenseContacts (operator-only), written by the app's sign-up form (since v0.4.2)
+// or by Edit here. Older depots have only an email; a pending subscription request's phone/email fills the gaps.
+const FOLLOW_DAYS = 7;        // "ending soon" means this many days or fewer
+let FOLLOW_FILTER = 'all';
+
+function contactOf(d) {
+  const req = ALL_SUB_REQS.find(r => r.installId === d.key) || {};
+  return {
+    name:  String(d.contactName  || req.contactName || '').trim(),
+    phone: String(d.contactPhone || req.phone || req.contactPhone || '').trim(),
+    email: String(d.contactEmail || req.email || '').trim(),
+    emailVerified: !!req.emailVerified && String(req.email || '').trim().toLowerCase() === String(d.contactEmail || req.email || '').trim().toLowerCase(),
+    hasReq: !!req.installId,
+    last:  Number(d.lastContactedAt) || 0
+  };
+}
+
+// Any way a Zambian number is typed (0977 123 456, 977123456, +260 977 123 456, 00260...) becomes 260977123456.
+// Returns '' when it does not look like a phone number.
+function phoneDigits(raw) {
+  let t = String(raw || '').replace(/[^\d+]/g, '');
+  if (!t) return '';
+  if (t.charAt(0) === '+') t = t.slice(1);
+  else if (t.indexOf('00') === 0) t = t.slice(2);
+  else if (/^0\d{9}$/.test(t)) t = '260' + t.slice(1);
+  else if (/^[79]\d{8}$/.test(t)) t = '260' + t;
+  t = t.replace(/\D/g, '');
+  return (t.length >= 9 && t.length <= 15) ? t : '';
+}
+
+function followReason(d) {
+  const e = d.effectiveStatus, plural = n => n + ' day' + (n === 1 ? '' : 's');
+  if (e === 'pending_approval') return 'Waiting for approval';
+  if (e === 'trial_grace')   return 'Trial ended, in grace period';
+  if (e === 'trial_expired') return 'Trial ended';
+  if (e === 'expired_grace') return 'Plan ended, in grace period';
+  if (e === 'expired')       return 'Plan expired';
+  if (e === 'trial' && d.trialDaysLeft <= FOLLOW_DAYS)
+    return d.trialDaysLeft <= 0 ? 'Trial ends today' : 'Trial ends in ' + plural(d.trialDaysLeft);
+  if (e === 'active' && d.tier !== 'lifetime' && d.activeUntil && d.activeDaysLeft <= FOLLOW_DAYS)
+    return d.activeDaysLeft <= 0 ? 'Plan ends today' : 'Plan ends in ' + plural(d.activeDaysLeft);
+  return '';
+}
+
+const FOLLOW_FILTERS = [
+  { id: 'all',     label: 'All',       test: d => true },
+  { id: 'follow',  label: 'Follow up', test: d => !!followReason(d) },
+  { id: 'trial',   label: 'Trial',     test: d => d.effectiveStatus === 'trial' || d.effectiveStatus === 'trial_grace' },
+  { id: 'active',  label: 'Active',    test: d => d.effectiveStatus === 'active' },
+  { id: 'expired', label: 'Expired',   test: d => ['trial_expired', 'expired', 'expired_grace'].includes(d.effectiveStatus) },
+  { id: 'nophone', label: 'No phone',  test: d => d.effectiveStatus !== 'deleted' && !phoneDigits(contactOf(d).phone) }
+];
+
+function renderChips() {
+  const el = document.getElementById('chips');
+  if (!el) return;
+  el.innerHTML = FOLLOW_FILTERS.map(f =>
+    `<button class="chip${f.id === FOLLOW_FILTER ? ' on' : ''}" onclick="setFollowFilter('${f.id}')">${f.label} <b>${ALL_DEPOTS.filter(f.test).length}</b></button>`
+  ).join('');
+}
+function setFollowFilter(id) { FOLLOW_FILTER = id; renderDepots(); }
+
+// The depots on screen: the chosen chip, then the search box (depot, owner, phone, email, key, reference, district).
+function visibleDepots() {
+  const f = FOLLOW_FILTERS.find(x => x.id === FOLLOW_FILTER) || FOLLOW_FILTERS[0];
+  const q = ((document.getElementById('search-input') || {}).value || '').trim().toLowerCase();
+  const digitsOnly = /^[\d\s+()-]+$/.test(q) ? q.replace(/\D/g, '').replace(/^(260|0)/, '') : '';
+  return ALL_DEPOTS.filter(d => {
+    if (!f.test(d)) return false;
+    if (!q) return true;
+    const c = contactOf(d);
+    if ([d.key, d.depotName, c.name, c.phone, c.email, d.transactionId, d.district]
+          .some(x => String(x || '').toLowerCase().includes(q))) return true;
+    // 0977123456 finds a number saved as +260977123456
+    return digitsOnly.length >= 5 && (phoneDigits(c.phone) || String(c.phone).replace(/\D/g, '')).includes(digitsOnly);
+  });
+}
+
+// WhatsApp / email text for this depot, worded for where it is in its life.
+function followUpMessage(d) {
+  const c = contactOf(d), first = c.name.split(' ')[0] || '';
+  const dep = d.depotName || 'your depot', e = d.effectiveStatus;
+  const plural = n => n + ' day' + (n === 1 ? '' : 's');
+  let body;
+  if (e === 'pending_approval')
+    body = 'we have received your My Depot Master application for ' + dep + ' and are reviewing it. We will confirm shortly.';
+  else if (e === 'trial')
+    body = 'this is Nexlite Digital Solutions, the team behind My Depot Master. Your free trial for ' + dep + ' has ' + plural(d.trialDaysLeft) + ' left. How is it going so far? Tell us if you need help setting up your stock, staff or till.';
+  else if (e === 'trial_grace' || e === 'trial_expired')
+    body = 'your My Depot Master trial for ' + dep + ' has ended. Would you like to continue with a plan? Reply here and we will help you choose and activate it.';
+  else if (e === 'active' && d.tier !== 'lifetime' && d.activeUntil && d.activeDaysLeft <= FOLLOW_DAYS)
+    body = 'your My Depot Master subscription for ' + dep + ' runs until ' + fmtDate(d.activeUntil) + ' (' + plural(d.activeDaysLeft) + ' left). Would you like to renew? Reply here and we will help.';
+  else if (e === 'active')
+    body = 'thank you for using My Depot Master for ' + dep + '. How is it working for you? Tell us if there is anything we can help with or improve.';
+  else if (e === 'expired_grace' || e === 'expired')
+    body = 'your My Depot Master subscription for ' + dep + ' ended on ' + fmtDate(d.activeUntil) + '. Would you like to renew? Reply here and we will help you get back online.';
+  else if (e === 'suspended')
+    body = 'your My Depot Master account for ' + dep + ' is currently suspended. Please reply so we can sort it out together.';
+  else
+    body = 'we noticed the ' + dep + ' account on My Depot Master was closed. We would value your feedback on what we could have done better.';
+  return (first ? 'Hello ' + first + ',' : 'Hello,') + ' ' + body + '\n\nNexlite Digital Solutions';
+}
+
+function agoText(ts) {
+  const days = Math.floor((Date.now() - ts) / 86400000);
+  return (days <= 0 ? 'today' : days === 1 ? 'yesterday' : days + ' days ago') + ' (' + fmtDate(ts) + ')';
+}
+
+function contactBlock(d) {
+  const k = d.key, c = contactOf(d), wa = phoneDigits(c.phone), why = followReason(d);
+  const msg = followUpMessage(d), dep = d.depotName || 'My Depot Master';
+  const row = (icon, val, sub) => `<div class="applicant-row"><span class="applicant-icon">${icon}</span><div><div class="applicant-val">${val}</div><div class="applicant-sub">${sub}</div></div></div>`;
+  let rows = '';
+  if (c.name)  rows += row('👤', esc(c.name), 'Owner');
+  if (c.phone) rows += row('📞', `<a href="tel:${esc(wa ? '+' + wa : c.phone.replace(/[^\d+]/g, ''))}" style="color:var(--white);text-decoration:none">${esc(c.phone)}</a>`, wa ? 'Phone / WhatsApp' : 'Phone — number looks incomplete, tap Edit');
+  if (c.email) rows += row('✉️', `<a href="mailto:${esc(c.email)}" style="color:var(--white);text-decoration:none">${esc(c.email)}</a>`, 'Email' + (c.hasReq ? (c.emailVerified ? ' · verified' : ' · not verified') : ''));
+  if (!rows) rows = '<div class="cb-none">No contact details on file yet. Tap Edit to add the owner\'s name and phone.</div>';
+
+  const waBtn = wa
+    ? `<a class="cb-btn cb-wa" href="${esc('https://wa.me/' + wa + '?text=' + encodeURIComponent(msg))}" target="_blank" rel="noopener">💬 WhatsApp</a>`
+    : `<span class="cb-btn cb-wa off">💬 WhatsApp</span>`;
+  const callBtn = c.phone
+    ? `<a class="cb-btn" href="tel:${esc(wa ? '+' + wa : c.phone.replace(/[^\d+]/g, ''))}">📞 Call</a>`
+    : `<span class="cb-btn off">📞 Call</span>`;
+  const mailBtn = c.email
+    ? `<a class="cb-btn" href="${esc('mailto:' + c.email + '?subject=' + encodeURIComponent('My Depot Master — ' + dep) + '&body=' + encodeURIComponent(msg))}">✉️ Email</a>`
+    : `<span class="cb-btn off">✉️ Email</span>`;
+  const copyBtn = (c.name || c.phone || c.email)
+    ? `<button class="cb-btn" data-key="${esc(k)}" onclick="copyContact(this.dataset.key)">📋 Copy</button>` : '';
+
+  return `
+    <div class="contact-block">
+      <div class="cb-title"><span>📇 Contact</span>${why ? `<span class="cb-why">Follow up: ${esc(why)}</span>` : ''}</div>
+      ${rows}
+      <div class="cb-actions">
+        ${waBtn}${callBtn}${mailBtn}
+      </div>
+      <div class="cb-actions">
+        ${copyBtn}
+        <button class="cb-btn" data-key="${esc(k)}" onclick="markContacted(this.dataset.key)">✓ Contacted</button>
+        <button class="cb-btn" data-key="${esc(k)}" onclick="editContact(this.dataset.key)">✏️ Edit</button>
+      </div>
+      ${c.last ? `<div class="cb-last">Last contacted ${esc(agoText(c.last))}</div>` : ''}
+    </div>`;
+}
+
+function copyContact(key) {
+  const d = ALL_DEPOTS.find(x => x.key === key); if (!d) return;
+  const c = contactOf(d);
+  const text = [d.depotName, c.name, c.phone, c.email].filter(Boolean).join(' · ');
+  const done = () => toast('📋 Copied');
+  const fallback = () => {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); done(); } catch (e) { toast('❌ Could not copy'); }
+    document.body.removeChild(ta);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+  else fallback();
+}
+
+// Stamps the day you followed this owner up, so the card shows it and nobody is chased twice.
+async function markContacted(key) {
+  const d = ALL_DEPOTS.find(x => x.key === key); if (!d) return;
+  try {
+    const ts = Date.now();
+    await fbPatch('licenseContacts/' + key, { lastContactedAt: ts });
+    d.lastContactedAt = ts;
+    renderDepots();
+    toast('✓ Marked as contacted');
+  } catch (e) { toast('❌ Could not save: ' + e.message); }
+}
+
+let _cmKey = null;
+function editContact(key) {
+  const d = ALL_DEPOTS.find(x => x.key === key); if (!d) return;
+  const c = contactOf(d);
+  _cmKey = key;
+  document.getElementById('cm-title').textContent = d.depotName || 'Contact details';
+  document.getElementById('cm-name').value  = c.name;
+  document.getElementById('cm-phone').value = c.phone;
+  document.getElementById('cm-email').value = c.email;
+  document.getElementById('cm-err').style.display = 'none';
+  document.getElementById('cm-save').disabled = false;
+  document.getElementById('cm-save').textContent = 'Save';
+  document.getElementById('contact-modal').classList.add('show');
+}
+function closeContactModal() {
+  _cmKey = null;
+  document.getElementById('contact-modal').classList.remove('show');
+}
+async function saveContact() {
+  const d = ALL_DEPOTS.find(x => x.key === _cmKey); if (!d) { closeContactModal(); return; }
+  const errEl = document.getElementById('cm-err');
+  const fail = m => { errEl.textContent = m; errEl.style.display = 'block'; };
+  const name  = document.getElementById('cm-name').value.replace(/\s+/g, ' ').trim();
+  const phoneRaw = document.getElementById('cm-phone').value.trim();
+  const email = document.getElementById('cm-email').value.trim().toLowerCase();
+  if (phoneRaw && !phoneDigits(phoneRaw)) return fail('That phone number does not look right. Use for example 0977 123 456 or +260 977 123 456.');
+  if (email && !(email.length <= 254 && /^[^@ ]+@[^@ ]+[.][^@ ]+$/.test(email))) return fail('That email address does not look right.');
+  const phone = phoneRaw ? '+' + phoneDigits(phoneRaw) : '';
+  const btn = document.getElementById('cm-save');
+  btn.disabled = true; btn.innerHTML = '<span class="spin">⏳</span> Saving…';
+  errEl.style.display = 'none';
+  try {
+    // null removes a field; an empty string would break the rules' email check
+    await fbPatch('licenseContacts/' + d.key, { contactName: name || null, contactPhone: phone || null, contactEmail: email || null });
+    d.contactName = name; d.contactPhone = phone; d.contactEmail = email;
+    closeContactModal();
+    renderDepots();
+    toast('✅ Contact saved');
+  } catch (e) {
+    btn.disabled = false; btn.textContent = 'Save';
+    fail('Could not save: ' + e.message);
+  }
+}
+
+// CSV of the depots currently on screen (the chosen chip + search), for a bulk message list or a spreadsheet.
+function csvCell(v, isPhone) {
+  let t = String(v == null ? '' : v);
+  const plusOk = isPhone && /^\+\d{9,15}$/.test(t);
+  if (/^[=@\t\r-]/.test(t) || (t.charAt(0) === '+' && !plusOk)) t = "'" + t;   // stops a spreadsheet running a cell as a formula
+  return '"' + t.replace(/"/g, '""') + '"';
+}
+function exportContactsCsv() {
+  const list = visibleDepots();
+  if (!list.length) { toast('Nothing to export'); return; }
+  const head = ['Depot', 'Owner', 'Phone', 'Email', 'Status', 'Plan', 'Days left', 'Ends on', 'District', 'Registered', 'Last contacted', 'Key'];
+  const rows = list.map(d => {
+    const c = contactOf(d), e = d.effectiveStatus;
+    const left = e === 'trial' ? d.trialDaysLeft : (e === 'active' && d.tier !== 'lifetime' && d.activeUntil ? d.activeDaysLeft : '');
+    const ends = e === 'trial' ? fmtDate((d.trialStart || 0) + TRIAL_MS) : (e === 'active' && d.activeUntil ? fmtDate(d.activeUntil) : '');
+    const wa = phoneDigits(c.phone);
+    return [d.depotName || '', c.name, wa ? '+' + wa : c.phone, c.email, e, d.tier || '', left, ends, d.district || '',
+            d.createdAt ? fmtDate(d.createdAt) : '', c.last ? fmtDate(c.last) : '', d.key]
+      .map((v, i) => csvCell(v, i === 2)).join(',');
+  });
+  const csv = '\ufeff' + [head.map(h => csvCell(h)).join(',')].concat(rows).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = 'mdm-contacts-' + new Date().toISOString().slice(0, 10) + '.csv';
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast('⬇ ' + list.length + ' contact' + (list.length === 1 ? '' : 's') + ' exported');
+}
+
+// ══════════════════════════════════════════════════════
 // RENDER DEPOT CARDS
 // ══════════════════════════════════════════════════════
 function renderDepots() {
-  const q = (document.getElementById('search-input').value || '').toLowerCase();
-  const list = q
-    ? ALL_DEPOTS.filter(d =>
-        (d.key||'').toLowerCase().includes(q) ||
-        (d.depotName||'').toLowerCase().includes(q) ||
-        (d.contactName||'').toLowerCase().includes(q) ||
-        (d.contactPhone||'').toLowerCase().includes(q) ||
-    (d.contactEmail||'').toLowerCase().includes(q) ||
-        (d.transactionId||'').toLowerCase().includes(q) ||
-        (d.district||'').toLowerCase().includes(q))
-    : ALL_DEPOTS;
+  renderChips();
+  const list = visibleDepots();
 
   if (!list.length) {
+    const filtered = FOLLOW_FILTER !== 'all' || (document.getElementById('search-input').value || '').trim();
     document.getElementById('depot-list').innerHTML = `
       <div class="empty-state">
         <div class="empty-icon">📭</div>
-        ${ALL_DEPOTS.length === 0 ? 'No depots registered yet.<br>Users will appear here after first login.' : 'No depots match your search.'}
+        ${ALL_DEPOTS.length === 0 ? 'No depots registered yet.<br>Users will appear here after first login.' : (filtered ? 'No depots match this filter or search.' : 'No depots to show.')}
       </div>`;
     return;
   }
@@ -1285,14 +1568,7 @@ function buildCard(d) {
     applicantBlock = `
     <div class="applicant-block">
       <div class="applicant-block-title">📋 Subscription Application</div>
-      ${email ? `<div class="applicant-row">
-        <span class="applicant-icon">✉️</span>
-        <div><div class="applicant-val"><a href="mailto:${esc(email)}" style="color:var(--white);text-decoration:none">${esc(email)}</a></div><div class="applicant-sub">Email${r.emailVerified ? ' · verified' : ' · not verified'}</div></div>
-      </div>` : ''}
-      ${phone ? `<div class="applicant-row">
-        <span class="applicant-icon">📞</span>
-        <div><div class="applicant-val"><a href="tel:${esc(phone)}" style="color:var(--white);text-decoration:none">${esc(phone)}</a></div><div class="applicant-sub">Phone — tap to call</div></div>
-      </div>` : ''}
+      <!-- email and phone are shown in the Contact block above -->
       <div class="applicant-row">
         <span class="applicant-icon">📦</span>
         <div><div class="applicant-val">Requested Plan <span class="plan-pill ${planClass}">${planText}</span></div></div>
@@ -1321,6 +1597,7 @@ function buildCard(d) {
       </div>
       ${badge}
     </div>
+    ${contactBlock(d)}
     ${applicantBlock}
     ${eff === 'deleted' ? '<div style="font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:10px">The owner deleted this account in the app. Its data and logins are gone. Only this licence record is left, for your records.</div>' : ''}
     <div class="dc-meta">${metaHTML}</div>
@@ -1872,7 +2149,7 @@ async function loadAll() {
   await loadSiteLinks();   // extra sites: who belongs to whom, and the automatic check of each site request
   updateStats();
   renderSubRequests();
-  if (Object.keys(SITE_PARENT).length || Object.keys(SITE_KIDS).length) renderDepots();   // redraw the cards with the site links
+  renderDepots();   // redraw the cards with the site links and with the contact details a subscription request can supply
 }
 
 // Close confirm on backdrop click
