@@ -154,6 +154,9 @@
     td:nth-child(5){grid-column:1/-1;}
     td:nth-child(5)::before{content:"Updated ";}
   }
+  .contact a{display:inline-block; margin:6px 8px 0 0; padding:5px 12px; border:1px solid var(--border); border-radius:6px; color:inherit; font-weight:600; text-decoration:none;}
+  .toast{white-space:normal; width:max-content; max-width:90vw;}
+  td:nth-child(6){grid-column:1/-1; justify-self:start;}
 </style>
 </head>
 <body>
@@ -179,13 +182,14 @@ const AUTH_KEY = 'chilimba_admin_auth';
 let authState = JSON.parse(localStorage.getItem(AUTH_KEY) || 'null');
 let groups = {};       // groupId -> registry entry
 let openApps = {};     // groupId -> [subscriptionApplications]
+let contacts = {};       // groupId -> members
 
 function toast(msg){
   const t = document.getElementById('toast');
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(toast._h);
-  toast._h = setTimeout(()=>t.classList.remove('show'), 2400);
+  toast._h = setTimeout(()=>t.classList.remove('show'), msg.length > 45 ? 9000 : 2400);
 }
 
 function fmtK(n){
@@ -299,7 +303,8 @@ async function loadRegistry(){
 // applications — keeps the dashboard load cheap even with many groups.
 async function loadApplications(groupId){
   const apps = await dbGet(`groups/${groupId}/subscriptionApplications`);
-  openApps[groupId] = Object.values(apps || {}).filter(a=>a.status==='pending');
+  openApps[groupId] = Object.entries(apps || {}).filter(([,a])=>a && a.status==='pending')
+    .map(([key,a])=>({...a, id:key, groupId})); // database keys, so writes hit the right record
   return openApps[groupId];
 }
 
@@ -321,13 +326,34 @@ async function resolveApplication(groupId, appId, status){
   // forever while the group's actual plan never changed — worse, silently.
   if(status === 'approved'){
     const app = (openApps[groupId]||[]).find(a=>a.id===appId);
-    if(app) await setGroupTier(groupId, app.requestedTier);
+    if(!app || !TIER_PRICES[app.requestedTier]) throw new Error('This request has no valid plan. Reload and check it.');
+    await setGroupTier(groupId, app.requestedTier);
   }
   await dbSet(`groups/${groupId}/subscriptionApplications/${appId}/status`, status);
   openApps[groupId] = (openApps[groupId]||[]).filter(a=>a.id!==appId);
   const pendingLeft = openApps[groupId].length;
   await dbSet(`groupRegistry/${groupId}/pendingApplications`, pendingLeft);
   if(groups[groupId]) groups[groupId].pendingApplications = pendingLeft;
+}
+
+/* ---------------------- owner contacts ---------------------- */
+function ownerOf(gid){
+  const list = Object.values(contacts[gid]||{}).filter(m=>m && m.status!=='exited');
+  return list.find(m=>m.role==='chair') || list.find(m=>m.role==='treasurer') || list[0];
+}
+function contactHtml(label, m){
+  if(!m) return `${label}: not found`;
+  let d = String(m.phone||'').replace(/\D/g,'').replace(/^00/,'');
+  if(/^0\d{9}$/.test(d)) d = '260' + d.slice(1);
+  else if(d.length === 9) d = '260' + d;
+  return `${label}: ${escapeHtml(m.name)} · ` + (d
+    ? `${escapeHtml(m.phone)}<div class="contact"><a href="tel:+${d}">Call</a><a href="https://wa.me/${d}" target="_blank" rel="noopener">WhatsApp</a></div>`
+    : 'no phone');
+}
+function writeHelp(msg){
+  return /permission denied/i.test(msg)
+    ? `${msg}. Firebase rules blocked it. If you added the operator rule, set OPERATOR_UID to your User UID (Authentication → Users).`
+    : msg;
 }
 
 /* ---------------------- rendering ---------------------- */
@@ -428,13 +454,16 @@ async function bootDashboard(){
   render(); // show shell immediately
   try{
     await loadRegistry();
-    // Pre-fetch application details only for groups that flagged pending ones.
-    await Promise.all(Object.keys(groups)
-      .filter(gid => (groups[gid].pendingApplications||0) > 0)
-      .map(gid => loadApplications(gid).catch(e=>{
-        console.error('Failed to load applications for', gid, e);
-        toast(`Couldn't load application details for ${groups[gid].name}: ${e.message}`);
-      })));
+    // Check every group: the registry's pending counter can be stale.
+    await Promise.all(Object.keys(groups).map(async gid => {
+      const g = groups[gid];
+      g.groupId = gid;
+      try{
+        const [apps, members] = await Promise.all([loadApplications(gid), dbGet(`groups/${gid}/members`)]);
+        g.pendingApplications = apps.length;
+        contacts[gid] = members || {};
+      }catch(e){ toast(`Couldn't load ${g.name}: ${e.message}`); }
+    }));
   }catch(e){
     toast(e.message);
   }
@@ -444,7 +473,7 @@ async function bootDashboard(){
 function renderDashboard(){
   const list = Object.values(groups).sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0));
   const mrr = list.reduce((sum,g)=> sum + (TIER_PRICES[g.tier] ?? 0), 0);
-  const totalMembers = list.reduce((sum,g)=> sum + (g.memberCount||0), 0);
+  const totalMembers = list.reduce((sum,g)=> sum + (Number(g.memberCount)||0), 0);
   const pendingTotal = list.reduce((sum,g)=> sum + (g.pendingApplications||0), 0);
   const allApps = [];
   list.forEach(g=> (openApps[g.groupId]||[]).forEach(a=> allApps.push(Object.assign({groupName:g.name}, a))));
@@ -473,12 +502,13 @@ function renderDashboard(){
           ${allApps.map(a=>`
             <div class="app-line">
               <div>
-                <div class="name">${escapeHtml(a.groupName)} → ${TIER_LABELS[a.requestedTier]||a.requestedTier}</div>
-                <div class="sub">${escapeHtml(a.submittedByName||'')} · ${escapeHtml(a.method||'')} · K${a.amount||0} · ${escapeHtml(a.transactionId||'no reference')} · ${a.date||''}</div>
+                <div class="name">${escapeHtml(a.groupName)} → ${TIER_LABELS[a.requestedTier]||escapeHtml(a.requestedTier)}</div>
+                <div class="sub">${escapeHtml(a.submittedByName||'')} · ${escapeHtml(a.method||'')} · K${Number(a.amount)||0} · ${escapeHtml(a.transactionId||'no reference')} · ${escapeHtml(a.date)}</div>
+                <div class="sub">${(contacts[a.groupId]||{})[a.submittedByMemberId] ? contactHtml('Requested by', contacts[a.groupId][a.submittedByMemberId]) : contactHtml('Owner', ownerOf(a.groupId))}</div>
               </div>
               <div class="row" style="display:flex; gap:6px;">
-                <button class="btn secondary" style="width:auto; padding:7px 12px; font-size:12px;" data-reject-app="${a.groupId}|${a.id}">Reject</button>
-                <button class="btn" style="width:auto; padding:7px 12px; font-size:12px;" data-approve-app="${a.groupId}|${a.id}">Approve</button>
+                <button class="btn secondary" style="width:auto; padding:7px 12px; font-size:12px;" data-reject-app="${escapeHtml(a.groupId+'|'+a.id)}">Reject</button>
+                <button class="btn" style="width:auto; padding:7px 12px; font-size:12px;" data-approve-app="${escapeHtml(a.groupId+'|'+a.id)}">Approve</button>
               </div>
             </div>`).join('')}
         </div>
@@ -488,14 +518,15 @@ function renderDashboard(){
         <h2>All groups (${list.length})</h2>
         ${list.length ? `
         <table>
-          <tr><th>Group</th><th>Plan</th><th>Members</th><th>Contribution</th><th>Updated</th></tr>
+          <tr><th>Group</th><th>Plan</th><th>Members</th><th>Contribution</th><th>Updated</th><th>Owner</th></tr>
           ${list.map(g=>`
-            <tr class="clickable" data-open-group="${g.groupId}">
+            <tr class="clickable" data-open-group="${escapeHtml(g.groupId)}">
               <td>${escapeHtml(g.name)}${g.pendingApplications ? `<span class="pending-badge">${g.pendingApplications}</span>` : ''}<div class="sub" style="font-size:11px; color:var(--sub); font-family:monospace;">${escapeHtml(g.groupId)}</div></td>
-              <td><span class="pill ${g.tier}">${TIER_LABELS[g.tier]||g.tier}</span></td>
-              <td>${g.memberCount ?? '—'}</td>
-              <td>${g.contribution ? fmtK(g.contribution)+' / '+(g.frequency||'') : '—'}</td>
+              <td><span class="pill ${escapeHtml(g.tier)}">${TIER_LABELS[g.tier]||escapeHtml(g.tier)}</span></td>
+              <td>${g.memberCount == null ? '—' : Number(g.memberCount)||0}</td>
+              <td>${g.contribution ? fmtK(g.contribution)+' / '+escapeHtml(g.frequency) : '—'}</td>
               <td>${g.updatedAt ? new Date(g.updatedAt).toLocaleDateString() : '—'}</td>
+              <td>${contactHtml('Owner', ownerOf(g.groupId))}</td>
             </tr>`).join('')}
         </table>` : `<div class="empty">No groups have synced yet. Once a group's app.html loads with DB_URL configured, it appears here.</div>`}
       </div>
@@ -511,6 +542,7 @@ function escapeHtml(str){
 function bindDashboard(){
   const signoutBtn = document.getElementById('signout_btn');
   if(signoutBtn) signoutBtn.onclick = signOut;
+  document.querySelectorAll('.contact a').forEach(l=>{ l.onclick = e=>e.stopPropagation(); });
 
   document.querySelectorAll('[data-open-group]').forEach(row=>{
     row.onclick = ()=> openTierModal(row.dataset.openGroup);
@@ -524,7 +556,7 @@ function bindDashboard(){
         await resolveApplication(groupId, appId, 'approved');
         toast('Application approved — plan updated');
         render();
-      }catch(e){ toast(e.message); btn.disabled = false; }
+      }catch(e){ toast(writeHelp(e.message)); btn.disabled = false; }
     };
   });
   document.querySelectorAll('[data-reject-app]').forEach(btn=>{
@@ -535,7 +567,7 @@ function bindDashboard(){
         await resolveApplication(groupId, appId, 'rejected');
         toast('Application rejected');
         render();
-      }catch(e){ toast(e.message); btn.disabled = false; }
+      }catch(e){ toast(writeHelp(e.message)); btn.disabled = false; }
     };
   });
 }
@@ -569,7 +601,7 @@ function openTierModal(groupId){
       toast('Plan updated to ' + TIER_LABELS[newTier]);
       bg.remove();
       render();
-    }catch(e){ toast(e.message); }
+    }catch(e){ toast(writeHelp(e.message)); }
   };
 }
 
