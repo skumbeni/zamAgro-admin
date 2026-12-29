@@ -144,6 +144,43 @@
   .toast.show{ opacity:1; transform:translateX(-50%) translateY(0); }
   .search-bar{ padding:14px 20px; border-bottom:1px solid var(--line); }
   .search-bar input{ max-width:280px; }
+
+  .owner{ margin-top:4px; font-size:12px; font-weight:400; line-height:1.6; color:var(--ink-dim); }
+  a.btn{ text-decoration:none; display:inline-block; text-align:center; }
+  /* ---- Fit any screen ---- */
+  td, .modal-head h3{ overflow-wrap:anywhere; }
+  .modal-head h3{ min-width:0; }
+  .modal-foot{ flex-wrap:wrap; }
+  @media (max-width:760px){
+    header.topbar{ padding:14px; gap:10px; }
+    main{ padding:14px 12px 40px; }
+    input{ font-size:16px; } /* stops phones zooming in on tap */
+    .stat-grid{ grid-template-columns:1fr 1fr; gap:10px; margin-bottom:16px; }
+    .stat-card{ padding:14px; }
+    .stat-card .value{ font-size:19px; overflow-wrap:anywhere; }
+    .search-bar{ padding:12px; }
+    .search-bar input{ max-width:none; }
+    thead{ display:none; }
+    table, tbody, tbody tr{ display:block; width:100%; }
+    tbody tr{ padding:10px 14px; border-bottom:1px solid var(--line); }
+    tbody tr:last-child{ border-bottom:none; }
+    tbody td{ display:flex; justify-content:space-between; align-items:center; gap:12px; padding:4px 0; border:none; text-align:right; }
+    tbody td::before{ flex:none; color:var(--ink-dim); font:12px 'Inter',sans-serif; }
+    .empty-row td{ display:block; text-align:center; padding:20px 0; }
+    #fundsBody tr:not(.empty-row) td:first-child{ display:block; justify-content:flex-start; text-align:left; font-weight:600; }
+    #fundsBody td:nth-child(2)::before{ content:"Fund code"; }
+    #fundsBody td:nth-child(3)::before{ content:"Members"; }
+    #fundsBody td:nth-child(4)::before{ content:"Total collected"; }
+    #fundsBody td:nth-child(5)::before{ content:"Subscription"; }
+    #fundsBody .row-actions .btn{ flex:1; width:auto; margin-top:6px; padding:9px 8px; }
+    #fundModalPayments tr:not(.empty-row) td:first-child::before{ content:"Date"; }
+    #fundModalPayments td:nth-child(2)::before{ content:"Month"; }
+    #fundModalPayments td:nth-child(3)::before{ content:"Amount"; }
+    #fundModalPayments td:nth-child(4)::before{ content:"Transaction ID"; }
+    .overlay{ padding:8px; }
+    .modal-head, .modal-body, .modal-foot{ padding:12px 14px; }
+    .toast{ width:calc(100% - 24px); text-align:center; }
+  }
 </style>
 </head>
 <body>
@@ -204,7 +241,7 @@
 
     <div class="panel">
       <div class="panel-head"><h3>All Funds</h3></div>
-      <div class="search-bar"><input type="text" id="fundSearch" placeholder="Search by fund or organisation name..."></div>
+      <div class="search-bar"><input type="text" id="fundSearch" placeholder="Search fund, owner, phone or email..."></div>
       <table>
         <thead><tr><th>Organisation</th><th>Fund Code</th><th>Members</th><th>Total Collected</th><th>Subscription</th><th></th></tr></thead>
         <tbody id="fundsBody"><tr class="empty-row"><td colspan="6">Loading funds...</td></tr></tbody>
@@ -345,11 +382,11 @@
       allFunds = {};
       Object.keys(raw).forEach(id=>{
         const d = raw[id] && raw[id].data;
-        if(d && typeof d === 'object'){ allFunds[id] = d; return; }
-        // Registered account whose data never reached the database: list it by treasurer email.
+        // The owner is the account that created the fund.
         const people = Object.values((raw[id] && raw[id].access && raw[id].access.treasurerAccess) || {});
-        const chair = people.find(p=>p.bootstrap) || people[0];
-        if(chair) allFunds[id] = { noData:true, settings:{ orgName: chair.email || chair.name } };
+        const owner = people.find(p=>p.bootstrap) || people[0];
+        if(d && typeof d === 'object') allFunds[id] = Object.assign({}, d, { owner });
+        else if(owner) allFunds[id] = { noData:true, owner, settings:{} };
       });
       renderDashboard();
     }, err=>{
@@ -366,6 +403,23 @@
     if(payments.length === 0) return 'overdue';
     const latest = payments.slice().sort((a,b)=> (b.paidOn||'').localeCompare(a.paidOn||''))[0];
     return latest.monthCovered === thisMonth() ? 'active' : 'overdue';
+  }
+
+  // Zambian number in international form, or '' if it is not a usable number.
+  function intlPhone(p){
+    const d = String(p||'').replace(/\D/g,'').replace(/^(00)?260|^0/,'');
+    return d.length === 9 ? '260' + d : '';
+  }
+  function contactOf(f){
+    const o = f.owner || {}, s = f.settings || {};
+    const phone = o.phone || s.fundNumber || '', email = o.email || s.treasurerEmail || '';
+    const intl = intlPhone(phone);
+    const text = encodeURIComponent('Hello' + (o.name ? ' ' + o.name : '') + ', this is NEXLITE about the ZamFuneral subscription' + (s.orgName ? ' for ' + s.orgName : '') + '.');
+    let buttons = '';
+    if(intl) buttons += `<a class="btn teal-outline small" target="_blank" rel="noopener" href="https://wa.me/${intl}?text=${text}">WhatsApp</a><a class="btn secondary small" href="tel:+${intl}">Call</a>`;
+    if(email) buttons += `<a class="btn secondary small" href="mailto:${encodeURIComponent(email).replace('%40','@')}?subject=ZamFuneral%20subscription&amp;body=${text}">Email</a>`;
+    const info = [o.name, phone && phone + (o.phone ? '' : ' (fund number)'), email].filter(Boolean).map(escapeHtml).join('<br>');
+    return { info: info || 'No contact saved', buttons };
   }
 
   function renderDashboard(){
@@ -386,9 +440,8 @@
 
     const filtered = uids.filter(uid=>{
       const f = allFunds[uid];
-      const name = ((f.settings && f.settings.orgName) || '').toLowerCase();
-      const code = ((f.settings && f.settings.fundCode) || '').toLowerCase();
-      return !search || name.includes(search) || code.includes(search);
+      const s = f.settings || {}, o = f.owner || {};
+      return !search || [s.orgName, s.fundCode, s.fundNumber, o.name, o.email, o.phone].join(' ').toLowerCase().includes(search);
     });
 
     const body = document.getElementById('fundsBody');
@@ -398,7 +451,7 @@
     }
     body.innerHTML = filtered.map(uid=>{
       const f = allFunds[uid];
-      const settings = f.settings || {};
+      const settings = f.settings || {}, c = contactOf(f);
       const members = f.members ? Object.values(f.members) : [];
       const contributions = f.contributions ? Object.values(f.contributions) : [];
       const collected = contributions.reduce((s,c)=>s+Number(c.amount||0),0);
@@ -406,12 +459,12 @@
       const badgeLabel = status === 'active' ? 'Active' : (status === 'suspended' ? 'Suspended' : (status === 'nodata' ? 'Not synced' : 'Overdue'));
       return `
         <tr>
-          <td>${escapeHtml(settings.orgName || '(unnamed fund)')}</td>
+          <td>${escapeHtml(settings.orgName || '(unnamed fund)')}<div class="owner">${c.info}</div></td>
           <td class="mono">${escapeHtml(settings.fundCode || '—')}</td>
           <td class="mono">${f.noData ? '—' : members.length}</td>
           <td class="mono">${f.noData ? '—' : fmtK(collected)}</td>
           <td><span class="badge ${status}">${badgeLabel}</span></td>
-          <td class="row-actions"><button class="btn secondary small" data-view="${escapeHtml(uid)}">View</button></td>
+          <td class="row-actions">${c.buttons}<button class="btn secondary small" data-view="${escapeHtml(uid)}">View</button></td>
         </tr>
       `;
     }).join('');
