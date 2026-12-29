@@ -152,6 +152,7 @@
    ======================================================================= */
 const FIREBASE_API_KEY = 'AIzaSyBKE2cazUq28eIsiCY4Ni1swTJnQ5--wNo';
 const DB_URL = 'https://chilimba-master-default-rtdb.firebaseio.com';
+const ADMIN_EMAIL = 'skumbeni@gmail.com';
 
 const TIER_LABELS = { free:'Free', starter:'Starter', growth:'Growth', pro:'Pro' };
 const TIER_PRICES = { free:0, starter:90, growth:150, pro:300 };
@@ -175,9 +176,25 @@ function fmtK(n){
 }
 
 /* ---------------------- Firebase Auth (REST, no SDK) ---------------------- */
+const AUTH_HELP = [
+  [/OPERATION_NOT_ALLOWED|PASSWORD_LOGIN_DISABLED/, 'Email/Password sign-in is off. Firebase Console → Authentication → Sign-in method → enable it.'],
+  [/CONFIGURATION_NOT_FOUND/, 'Authentication is not set up. Firebase Console → Authentication → Get started.'],
+  [/INVALID_LOGIN_CREDENTIALS|EMAIL_NOT_FOUND|INVALID_PASSWORD/, 'Wrong password, or this account does not exist yet. Check Authentication → Users, or tap "Forgot password?".'],
+  [/USER_DISABLED/, 'This user is disabled. Enable it under Authentication → Users.'],
+  [/TOO_MANY_ATTEMPTS/, 'Too many attempts. Wait a while or reset the password.'],
+  [/API key not valid/i, 'Wrong Web API key. Copy it from Project settings → General.'],
+  [/referer|blocked/i, 'The API key is restricted. In Google Cloud → Credentials, allow this site, Identity Toolkit API and Token Service API.'],
+  [/Failed to fetch|NetworkError|Load failed/i, 'Could not reach Firebase. Check internet or ad blocker.']
+];
+function authHelp(msg){
+  const hit = AUTH_HELP.find(([re])=>re.test(msg));
+  return hit ? `${hit[1]} (${msg})` : msg;
+}
+
 async function signIn(email, password){
   const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FIREBASE_API_KEY}`, {
     method:'POST',
+    headers:{'Content-Type':'application/json'},
     body: JSON.stringify({ email, password, returnSecureToken:true })
   });
   const data = await res.json();
@@ -190,6 +207,7 @@ async function signIn(email, password){
 async function sendPasswordReset(email){
   const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${FIREBASE_API_KEY}`, {
     method:'POST',
+    headers:{'Content-Type':'application/json'},
     body: JSON.stringify({ requestType:'PASSWORD_RESET', email })
   });
   const data = await res.json();
@@ -204,7 +222,10 @@ async function refreshIdToken(){
     body:`grant_type=refresh_token&refresh_token=${authState.refreshToken}`
   });
   const data = await res.json();
-  if(!res.ok) throw new Error('Session expired — sign in again.');
+  if(!res.ok){
+    if(res.status === 400) signOut(); // dead token: back to the login form
+    throw new Error('Session expired — sign in again.');
+  }
   authState.idToken = data.id_token;
   authState.expiresAt = Date.now() + (Number(data.expires_in)*1000);
   localStorage.setItem(AUTH_KEY, JSON.stringify(authState));
@@ -305,7 +326,7 @@ function renderLogin(){
         <div class="mark">CM</div>
         <h1>Operator sign-in</h1>
         <p>Chilimba Master — cross-group management</p>
-        <div class="field"><label>Email</label><input id="li_email" type="email" autocomplete="username"></div>
+        <input id="li_email" type="email" autocomplete="username" value="${ADMIN_EMAIL}" hidden>
         <div class="field"><label>Password</label><input id="li_password" type="password" autocomplete="current-password"></div>
         <button class="btn" id="li_submit">Sign in</button>
         <div class="error-msg" id="li_error"></div>
@@ -320,8 +341,8 @@ function renderResetPassword(prefillEmail){
       <div class="login-box" id="rp_box">
         <div class="mark">CM</div>
         <h1>Reset password</h1>
-        <p>Enter your account email and we'll send a password reset link.</p>
-        <div class="field"><label>Email</label><input id="rp_email" type="email" autocomplete="username" value="${(prefillEmail||'').replace(/"/g,'&quot;')}"></div>
+        <p>We'll send a password reset link to this email.</p>
+        <div class="field"><label>Email</label><input id="rp_email" type="email" readonly autocomplete="username" value="${(prefillEmail||'').replace(/"/g,'&quot;')}"></div>
         <button class="btn" id="rp_submit">Send reset link</button>
         <div class="error-msg" id="rp_error"></div>
         <div class="ok-msg" id="rp_ok"></div>
@@ -333,7 +354,7 @@ function renderResetPassword(prefillEmail){
 function bindLogin(){
   const submit = document.getElementById('li_submit');
   const doLogin = async ()=>{
-    const email = document.getElementById('li_email').value.trim();
+    const email = ADMIN_EMAIL;
     const password = document.getElementById('li_password').value;
     const errEl = document.getElementById('li_error');
     errEl.textContent = '';
@@ -343,14 +364,14 @@ function bindLogin(){
       await signIn(email, password);
       await bootDashboard();
     }catch(e){
-      errEl.textContent = e.message;
+      errEl.textContent = authHelp(e.message);
     }
     submit.disabled = false; submit.textContent = 'Sign in';
   };
   submit.onclick = doLogin;
   document.getElementById('li_password').onkeydown = (e)=>{ if(e.key==='Enter') doLogin(); };
   document.getElementById('li_forgot').onclick = ()=>{
-    const emailVal = document.getElementById('li_email').value.trim();
+    const emailVal = ADMIN_EMAIL;
     document.getElementById('app').innerHTML = renderResetPassword(emailVal);
     bindResetPassword();
   };
@@ -369,14 +390,13 @@ function bindResetPassword(){
     try{
       await sendPasswordReset(email);
       okEl.textContent = 'If that email has an account, a reset link is on its way. Check your inbox (and spam folder).';
-      document.getElementById('rp_email').value = '';
     }catch(e){
       // Firebase returns EMAIL_NOT_FOUND for unregistered emails — don't
       // reveal which emails exist, just show the same neutral message.
       if(/EMAIL_NOT_FOUND/i.test(e.message)){
         okEl.textContent = 'If that email has an account, a reset link is on its way. Check your inbox (and spam folder).';
       } else {
-        errEl.textContent = e.message;
+        errEl.textContent = authHelp(e.message);
       }
     }
     submit.disabled = false; submit.textContent = 'Send reset link';
