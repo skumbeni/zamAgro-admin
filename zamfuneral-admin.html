@@ -21,7 +21,8 @@
     messagingSenderId: "648106298963",
     appId: "1:648106298963:web:6bfe8ddff652d7b77ec0a6"
   };
-  firebase.initializeApp(firebaseConfig);
+  // Own app name, so this login stays separate from the main app's session in the same browser.
+  const fbApp = firebase.initializeApp(firebaseConfig, 'nexlite-admin');
 </script>
 
 <style>
@@ -126,7 +127,7 @@
   .badge{ display:inline-block; padding:3px 10px; border-radius:20px; font-size:11px; font-weight:600; letter-spacing:.2px;}
   .badge.active{ background:var(--teal-soft); color:var(--teal-bright);}
   .badge.overdue{ background:var(--rose-soft); color:var(--rose-bright);}
-  .badge.suspended{ background:rgba(255,255,255,0.06); color:var(--ink-dim);}
+  .badge.suspended, .badge.nodata{ background:rgba(255,255,255,0.06); color:var(--ink-dim);}
   .row-actions{ display:flex; gap:6px; flex-wrap:wrap; }
 
   .overlay{ display:none; position:fixed; inset:0; background:rgba(10,12,16,0.6); backdrop-filter:blur(2px); align-items:center; justify-content:center; z-index:100; padding:20px;}
@@ -156,6 +157,7 @@
     <div class="field"><label>Password</label><input type="password" id="adminPassword" placeholder="Password"></div>
     <button class="btn" id="btnAdminSignIn">Sign In</button>
     <div class="error-msg" id="signInError"></div>
+    <p class="helper"><button class="link-btn" id="linkReset">Forgot password?</button></p>
     <p class="helper">First time setting this up? <button class="link-btn" id="linkGoSignUp">Create the first admin account</button></p>
   </div>
 </div>
@@ -177,7 +179,7 @@
 <div class="center-screen" id="screenDenied" style="display:none;">
   <div class="auth-box">
     <h1>Not an Admin Account</h1>
-    <p class="sub">This Firebase account is signed in, but isn't on the admin list. If you meant to sign in as a fund treasurer, use the main app instead.</p>
+    <p class="sub" id="deniedInfo" style="overflow-wrap:anywhere"></p>
     <button class="btn secondary" id="btnDeniedSignOut" style="width:100%;">Sign Out</button>
   </div>
 </div>
@@ -269,7 +271,8 @@
       'auth/wrong-password': 'Incorrect email or password.',
       'auth/invalid-credential': 'Incorrect email or password.',
       'auth/user-not-found': 'No account found with that email.',
-      'auth/network-request-failed': 'No internet connection.'
+      'auth/network-request-failed': 'No internet connection.',
+      'auth/too-many-requests': 'Too many attempts. Wait a few minutes or reset your password.'
     };
     return (err && map[err.code]) || (err && err.message) || 'Something went wrong.';
   }
@@ -280,7 +283,7 @@
     const errEl = document.getElementById('signInError');
     errEl.style.display = 'none';
     if(!email || !password){ errEl.textContent='Enter both email and password.'; errEl.style.display='block'; return; }
-    try{ await firebase.auth().signInWithEmailAndPassword(email, password); }
+    try{ await fbApp.auth().signInWithEmailAndPassword(email, password); }
     catch(err){ errEl.textContent = friendlyAuthError(err); errEl.style.display = 'block'; }
   });
 
@@ -291,48 +294,62 @@
     errEl.style.display = 'none';
     if(!email || !password){ errEl.textContent='Enter both email and password.'; errEl.style.display='block'; return; }
     try{
-      const cred = await firebase.auth().createUserWithEmailAndPassword(email, password);
-      // This write only succeeds if /adminUsers is currently empty (see rules) —
-      // so this can only ever bootstrap the FIRST admin, safely.
-      await firebase.database().ref('adminUsers/'+cred.user.uid).set(true);
+      await fbApp.auth().createUserWithEmailAndPassword(email, password);
+      // onAuthStateChanged below claims admin access.
     }catch(err){
       errEl.textContent = friendlyAuthError(err);
       errEl.style.display = 'block';
     }
   });
 
-  document.getElementById('btnAdminSignOut').addEventListener('click', ()=> firebase.auth().signOut());
-  document.getElementById('btnDeniedSignOut').addEventListener('click', ()=> firebase.auth().signOut());
+  document.getElementById('btnAdminSignOut').addEventListener('click', ()=> fbApp.auth().signOut());
+  document.getElementById('btnDeniedSignOut').addEventListener('click', ()=> fbApp.auth().signOut());
 
   /* ---------- Auth state -> route to the right screen ---------- */
   let allFunds = {}; // uid -> fund data
 
-  firebase.auth().onAuthStateChanged(async (user)=>{
-    if(!user){ showScreen('screenSignIn'); return; }
+  document.getElementById('linkReset').addEventListener('click', async ()=>{
+    const email = document.getElementById('adminEmail').value.trim();
+    const errEl = document.getElementById('signInError');
     try{
-      const adminSnap = await firebase.database().ref('adminUsers/'+user.uid).get();
-      if(adminSnap.exists() && adminSnap.val() === true){
-        showScreen('screenDashboard');
-        loadFunds();
-      } else {
-        showScreen('screenDenied');
-      }
+      if(!email) throw new Error('Type your email first, then tap Forgot password.');
+      await fbApp.auth().sendPasswordResetEmail(email);
+      errEl.textContent = 'If that account exists, a reset link has been emailed.';
+    }catch(err){ errEl.textContent = friendlyAuthError(err); }
+    errEl.style.display = 'block';
+  });
+
+  fbApp.auth().onAuthStateChanged(async (user)=>{
+    if(!user){ fbApp.database().ref('funds').off(); showScreen('screenSignIn'); return; }
+    const adminRef = fbApp.database().ref('adminUsers/'+user.uid);
+    try{
+      // Try to claim on any sign-in; the database rules decide who is allowed.
+      if((await adminRef.get()).val() !== true) await adminRef.set(true);
+      showScreen('screenDashboard');
+      loadFunds();
     }catch(err){
+      document.getElementById('deniedInfo').textContent = 'Signed in as ' + user.email +
+        '. To give this account access, open Firebase Console, then Realtime Database, set adminUsers/' +
+        user.uid + ' to true (boolean), and reload. Error: ' + (err.code || err.message);
       showScreen('screenDenied');
     }
   });
 
   /* ---------- Load & render all funds ---------- */
   function loadFunds(){
-    firebase.database().ref('funds').on('value', snap=>{
+    fbApp.database().ref('funds').on('value', snap=>{
       // The main app keeps each fund at funds/<fundId>/data/... (settings, members,
       // contributions, cases, subscriptionPayments). Flatten that so the rest of this
-      // panel can read fund.settings, fund.members, etc. Funds with no data yet are skipped.
+      // panel can read fund.settings, fund.members, etc. Funds with no data yet show as Not synced.
       const raw = snap.val() || {};
       allFunds = {};
       Object.keys(raw).forEach(id=>{
         const d = raw[id] && raw[id].data;
-        if(d && typeof d === 'object') allFunds[id] = d;
+        if(d && typeof d === 'object'){ allFunds[id] = d; return; }
+        // Registered account whose data never reached the database: list it by treasurer email.
+        const people = Object.values((raw[id] && raw[id].access && raw[id].access.treasurerAccess) || {});
+        const chair = people.find(p=>p.bootstrap) || people[0];
+        if(chair) allFunds[id] = { noData:true, settings:{ orgName: chair.email || chair.name } };
       });
       renderDashboard();
     }, err=>{
@@ -343,6 +360,7 @@
   }
 
   function fundStatus(fund){
+    if(fund.noData) return 'nodata';
     if(fund.settings && fund.settings.suspended) return 'suspended';
     const payments = fund.subscriptionPayments ? Object.values(fund.subscriptionPayments) : [];
     if(payments.length === 0) return 'overdue';
@@ -375,7 +393,7 @@
 
     const body = document.getElementById('fundsBody');
     if(filtered.length === 0){
-      body.innerHTML = '<tr class="empty-row"><td colspan="6">No funds match your search.</td></tr>';
+      body.innerHTML = '<tr class="empty-row"><td colspan="6">' + (search ? 'No funds match your search.' : 'No funds found.') + '</td></tr>';
       return;
     }
     body.innerHTML = filtered.map(uid=>{
@@ -385,15 +403,15 @@
       const contributions = f.contributions ? Object.values(f.contributions) : [];
       const collected = contributions.reduce((s,c)=>s+Number(c.amount||0),0);
       const status = fundStatus(f);
-      const badgeLabel = status === 'active' ? 'Active' : (status === 'suspended' ? 'Suspended' : 'Overdue');
+      const badgeLabel = status === 'active' ? 'Active' : (status === 'suspended' ? 'Suspended' : (status === 'nodata' ? 'Not synced' : 'Overdue'));
       return `
         <tr>
           <td>${escapeHtml(settings.orgName || '(unnamed fund)')}</td>
           <td class="mono">${escapeHtml(settings.fundCode || '—')}</td>
-          <td class="mono">${members.length}</td>
-          <td class="mono">${fmtK(collected)}</td>
+          <td class="mono">${f.noData ? '—' : members.length}</td>
+          <td class="mono">${f.noData ? '—' : fmtK(collected)}</td>
           <td><span class="badge ${status}">${badgeLabel}</span></td>
-          <td class="row-actions"><button class="btn secondary small" data-view="${uid}">View</button></td>
+          <td class="row-actions"><button class="btn secondary small" data-view="${escapeHtml(uid)}">View</button></td>
         </tr>
       `;
     }).join('');
@@ -420,7 +438,7 @@
     } else {
       body.innerHTML = payments.slice().sort((a,b)=> (b.paidOn||'').localeCompare(a.paidOn||'')).map(p=>`
         <tr>
-          <td>${fmtDate(p.paidOn)}</td>
+          <td>${escapeHtml(fmtDate(p.paidOn))}</td>
           <td class="mono">${escapeHtml(p.monthCovered)}</td>
           <td class="mono">${fmtK(p.amount)}</td>
           <td class="mono">${escapeHtml(p.txnId)}</td>
@@ -429,7 +447,7 @@
     }
 
     const suspended = !!settings.suspended;
-    document.getElementById('btnModalSuspend').style.display = suspended ? 'none' : 'inline-block';
+    document.getElementById('btnModalSuspend').style.display = (suspended || f.noData) ? 'none' : 'inline-block';
     document.getElementById('btnModalReactivate').style.display = suspended ? 'inline-block' : 'none';
 
     openModal('fundModal');
@@ -438,13 +456,13 @@
   document.getElementById('btnModalSuspend').addEventListener('click', async ()=>{
     if(!currentModalUid) return;
     if(!confirm('Suspend this fund? The treasurer will be blocked from the dashboard until reactivated.')) return;
-    await firebase.database().ref('funds/'+currentModalUid+'/data/settings/suspended').set(true);
+    await fbApp.database().ref('funds/'+currentModalUid+'/data/settings/suspended').set(true);
     toast('Fund suspended.');
     closeModal('fundModal');
   });
   document.getElementById('btnModalReactivate').addEventListener('click', async ()=>{
     if(!currentModalUid) return;
-    await firebase.database().ref('funds/'+currentModalUid+'/data/settings/suspended').set(false);
+    await fbApp.database().ref('funds/'+currentModalUid+'/data/settings/suspended').set(false);
     toast('Fund reactivated.');
     closeModal('fundModal');
   });
